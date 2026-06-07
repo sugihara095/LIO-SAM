@@ -1,6 +1,11 @@
+#define PCL_NO_PRECOMPILE
+#include <pcl/point_cloud.h>
+#include <pcl/kdtree/kdtree_flann.h>
+#include <pcl/filters/voxel_grid.h>
+#include <pcl/registration/icp.h>
 #include "utility.hpp"
-#include "lio_sam/msg/cloud_info.hpp"
-#include "lio_sam/srv/save_map.hpp"
+#include "lio_sam_ouster/msg/cloud_info.hpp"
+#include "lio_sam_ouster/srv/save_map.hpp"
 #include <gtsam/geometry/Rot3.h>
 #include <gtsam/geometry/Pose3.h>
 #include <gtsam/slam/PriorFactor.h>
@@ -15,6 +20,16 @@
 #include <gtsam/inference/Symbol.h>
 
 #include <gtsam/nonlinear/ISAM2.h>
+
+#include <pcl/search/kdtree.h>
+#include <random>
+#include <algorithm>
+#include "ouster_point_type.hpp"
+
+namespace pcl
+{
+  template class KdTreeFLANN<OusterPointXYZIRT>;
+}
 
 using namespace gtsam;
 
@@ -72,13 +87,13 @@ public:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubCloudRegisteredRaw;
     rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pubLoopConstraintEdge;
 
-    rclcpp::Service<lio_sam::srv::SaveMap>::SharedPtr srvSaveMap;
-    rclcpp::Subscription<lio_sam::msg::CloudInfo>::SharedPtr subCloud;
+    rclcpp::Service<lio_sam_ouster::srv::SaveMap>::SharedPtr srvSaveMap;
+    rclcpp::Subscription<lio_sam_ouster::msg::CloudInfo>::SharedPtr subCloud;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr subGPS;
     rclcpp::Subscription<std_msgs::msg::Float64MultiArray>::SharedPtr subLoop;
 
     std::deque<nav_msgs::msg::Odometry> gpsQueue;
-    lio_sam::msg::CloudInfo cloudInfo;
+    lio_sam_ouster::msg::CloudInfo cloudInfo;
 
     vector<pcl::PointCloud<PointType>::Ptr> cornerCloudKeyFrames;
     vector<pcl::PointCloud<PointType>::Ptr> surfCloudKeyFrames;
@@ -151,23 +166,23 @@ public:
 
     std::unique_ptr<tf2_ros::TransformBroadcaster> br;
 
-    mapOptimization(const rclcpp::NodeOptions & options) : ParamServer("lio_sam_mapOptimization", options)
+    mapOptimization(const rclcpp::NodeOptions & options) : ParamServer("lio_sam_ouster_mapOptimization", options)
     {
         ISAM2Params parameters;
         parameters.relinearizeThreshold = 0.1;
         parameters.relinearizeSkip = 1;
         isam = new ISAM2(parameters);
 
-        pubKeyPoses = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam/mapping/trajectory", 1);
-        pubLaserCloudSurround = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam/mapping/map_global", 1);
-        pubLaserOdometryGlobal = create_publisher<nav_msgs::msg::Odometry>("lio_sam/mapping/odometry", qos);
+        pubKeyPoses = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam_ouster/mapping/trajectory", 1);
+        pubLaserCloudSurround = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam_ouster/mapping/map_global", 1);
+        pubLaserOdometryGlobal = create_publisher<nav_msgs::msg::Odometry>("lio_sam_ouster/mapping/odometry", qos);
         pubLaserOdometryIncremental = create_publisher<nav_msgs::msg::Odometry>(
-            "lio_sam/mapping/odometry_incremental", qos);
-        pubPath = create_publisher<nav_msgs::msg::Path>("lio_sam/mapping/path", 1);
+            "lio_sam_ouster/mapping/odometry_incremental", qos);
+        pubPath = create_publisher<nav_msgs::msg::Path>("lio_sam_ouster/mapping/path", 1);
         br = std::make_unique<tf2_ros::TransformBroadcaster>(this);
 
-        subCloud = create_subscription<lio_sam::msg::CloudInfo>(
-            "lio_sam/feature/cloud_info", qos,
+        subCloud = create_subscription<lio_sam_ouster::msg::CloudInfo>(
+            "lio_sam_ouster/feature/cloud_info", qos,
             std::bind(&mapOptimization::laserCloudInfoHandler, this, std::placeholders::_1));
         subGPS = create_subscription<nav_msgs::msg::Odometry>(
             gpsTopic, 200,
@@ -176,7 +191,7 @@ public:
             "lio_loop/loop_closure_detection", qos,
             std::bind(&mapOptimization::loopInfoHandler, this, std::placeholders::_1));
 
-        auto saveMapService = [this](const std::shared_ptr<rmw_request_id_t> request_header, const std::shared_ptr<lio_sam::srv::SaveMap::Request> req, std::shared_ptr<lio_sam::srv::SaveMap::Response> res) -> void {
+        auto saveMapService = [this](const std::shared_ptr<rmw_request_id_t> request_header, const std::shared_ptr<lio_sam_ouster::srv::SaveMap::Request> req, std::shared_ptr<lio_sam_ouster::srv::SaveMap::Response> res) -> void {
             (void)request_header;
             string saveMapDirectory;
             cout << "****************************************************" << endl;
@@ -235,19 +250,24 @@ public:
             return;
         };
         
-        srvSaveMap = create_service<lio_sam::srv::SaveMap>("lio_sam/save_map", saveMapService);
-        pubHistoryKeyFrames = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam/mapping/icp_loop_closure_history_cloud", 1);
-        pubIcpKeyFrames = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam/mapping/icp_loop_closure_history_cloud", 1);
-        pubLoopConstraintEdge = create_publisher<visualization_msgs::msg::MarkerArray>("/lio_sam/mapping/loop_closure_constraints", 1);
+        srvSaveMap = create_service<lio_sam_ouster::srv::SaveMap>("lio_sam_ouster/save_map", saveMapService);
+        pubHistoryKeyFrames = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam_ouster/mapping/icp_loop_closure_history_cloud", 1);
+        pubIcpKeyFrames = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam_ouster/mapping/icp_loop_closure_history_cloud", 1);
+        pubLoopConstraintEdge = create_publisher<visualization_msgs::msg::MarkerArray>("/lio_sam_ouster/mapping/loop_closure_constraints", 1);
 
-        pubRecentKeyFrames = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam/mapping/map_local", 1);
-        pubRecentKeyFrame = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam/mapping/cloud_registered", 1);
-        pubCloudRegisteredRaw = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam/mapping/cloud_registered_raw", 1);
+        pubRecentKeyFrames = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam_ouster/mapping/map_local", 1);
+        pubRecentKeyFrame = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam_ouster/mapping/cloud_registered", 1);
+        pubCloudRegisteredRaw = create_publisher<sensor_msgs::msg::PointCloud2>("lio_sam_ouster/mapping/cloud_registered_raw", 1);
 
         downSizeFilterCorner.setLeafSize(mappingCornerLeafSize, mappingCornerLeafSize, mappingCornerLeafSize);
         downSizeFilterSurf.setLeafSize(mappingSurfLeafSize, mappingSurfLeafSize, mappingSurfLeafSize);
         downSizeFilterICP.setLeafSize(mappingSurfLeafSize, mappingSurfLeafSize, mappingSurfLeafSize);
         downSizeFilterSurroundingKeyPoses.setLeafSize(surroundingKeyframeDensity, surroundingKeyframeDensity, surroundingKeyframeDensity); // for surrounding key poses of scan-to-map optimization
+
+        if (mappingMode == 2) {
+            downSizeFilterCorner.setDownsampleAllData(false);
+            downSizeFilterSurf.setDownsampleAllData(false);
+        }
 
         allocateMemory();
     }
@@ -295,7 +315,7 @@ public:
         matP.setZero();
     }
 
-    void laserCloudInfoHandler(const lio_sam::msg::CloudInfo::SharedPtr msgIn)
+    void laserCloudInfoHandler(const lio_sam_ouster::msg::CloudInfo::SharedPtr msgIn)
     {
         // extract time stamp
         timeLaserInfoStamp = msgIn->header.stamp;
@@ -352,15 +372,47 @@ public:
         cloudOut->resize(cloudSize);
 
         Eigen::Affine3f transCur = pcl::getTransformation(transformIn->x, transformIn->y, transformIn->z, transformIn->roll, transformIn->pitch, transformIn->yaw);
-        
+        Eigen::Quaternionf qCur(transCur.rotation());
+
         #pragma omp parallel for num_threads(numberOfCores)
         for (int i = 0; i < cloudSize; ++i)
         {
             const auto &pointFrom = cloudIn->points[i];
+            // 1. Transform Point position (Map frame)
             cloudOut->points[i].x = transCur(0,0) * pointFrom.x + transCur(0,1) * pointFrom.y + transCur(0,2) * pointFrom.z + transCur(0,3);
             cloudOut->points[i].y = transCur(1,0) * pointFrom.x + transCur(1,1) * pointFrom.y + transCur(1,2) * pointFrom.z + transCur(1,3);
             cloudOut->points[i].z = transCur(2,0) * pointFrom.x + transCur(2,1) * pointFrom.y + transCur(2,2) * pointFrom.z + transCur(2,3);
+            
+            // 2. Transform LiDAR position (previously mapped in Odom frame, now to Map frame)
+            Eigen::Vector3f lidarPos(pointFrom.lidar_x, pointFrom.lidar_y, pointFrom.lidar_z);
+            Eigen::Vector3f lidarPosMap = transCur * lidarPos;
+            cloudOut->points[i].lidar_x = lidarPosMap.x();
+            cloudOut->points[i].lidar_y = lidarPosMap.y();
+            cloudOut->points[i].lidar_z = lidarPosMap.z();
+
+            // 3. Transform Normals (Rotate to Map frame)
+            Eigen::Vector3f normal(pointFrom.normal_x, pointFrom.normal_y, pointFrom.normal_z);
+            Eigen::Vector3f normalMap = transCur.rotation() * normal;
+            cloudOut->points[i].normal_x = normalMap.x();
+            cloudOut->points[i].normal_y = normalMap.y();
+            cloudOut->points[i].normal_z = normalMap.z();
+
+            // 4. Transform Pose orientation (Combine with Map rotation)
+            Eigen::Quaternionf qPt(pointFrom.qw_incident_angle, pointFrom.qx_refl_corrected, pointFrom.qy_int_corrected, pointFrom.qz_dist_to_lidar);
+            Eigen::Quaternionf qMap = qCur * qPt;
+            cloudOut->points[i].qx_refl_corrected = qMap.x();
+            cloudOut->points[i].qy_int_corrected = qMap.y();
+            cloudOut->points[i].qz_dist_to_lidar = qMap.z();
+            cloudOut->points[i].qw_incident_angle = qMap.w();
+
+            // 5. Keep other fields
             cloudOut->points[i].intensity = pointFrom.intensity;
+            cloudOut->points[i].reflectivity = pointFrom.reflectivity;
+            cloudOut->points[i].ring = pointFrom.ring;
+            cloudOut->points[i].ambient = pointFrom.ambient;
+            cloudOut->points[i].range = pointFrom.range;
+            cloudOut->points[i].t = pointFrom.t;
+            cloudOut->points[i].time = pointFrom.time;
         }
         return cloudOut;
     }
@@ -956,6 +1008,13 @@ public:
 
     void downsampleCurrentScan()
     {
+        // For REPRESENTATIVE mode, shuffle to pick a random representative point in the voxel
+        if (mappingMode == 2) {
+            static std::default_random_engine engine(42);
+            std::shuffle(laserCloudCornerLast->points.begin(), laserCloudCornerLast->points.end(), engine);
+            std::shuffle(laserCloudSurfLast->points.begin(), laserCloudSurfLast->points.end(), engine);
+        }
+
         // Downsample cloud from current scan
         laserCloudCornerLastDS->clear();
         downSizeFilterCorner.setInputCloud(laserCloudCornerLast);
@@ -966,6 +1025,10 @@ public:
         downSizeFilterSurf.setInputCloud(laserCloudSurfLast);
         downSizeFilterSurf.filter(*laserCloudSurfLastDS);
         laserCloudSurfLastDSNum = laserCloudSurfLastDS->size();
+
+        // if (!laserCloudSurfLastDS->empty()) {
+        //      RCLCPP_INFO(get_logger(), "Debug: MapOpt Post-DS (Bypassed) Point 0 - lidar_x: %f", laserCloudSurfLastDS->points[0].lidar_x);
+        // }
     }
 
     void updatePointAssociateToMap()
@@ -1571,8 +1634,16 @@ public:
         // save all the received edge and surf points
         pcl::PointCloud<PointType>::Ptr thisCornerKeyFrame(new pcl::PointCloud<PointType>());
         pcl::PointCloud<PointType>::Ptr thisSurfKeyFrame(new pcl::PointCloud<PointType>());
-        pcl::copyPointCloud(*laserCloudCornerLastDS,  *thisCornerKeyFrame);
-        pcl::copyPointCloud(*laserCloudSurfLastDS,    *thisSurfKeyFrame);
+        
+        if (mappingMode == 1) {
+            // RAW mode: save non-downsampled features (heavy memory usage)
+            pcl::copyPointCloud(*laserCloudCornerLast,  *thisCornerKeyFrame);
+            pcl::copyPointCloud(*laserCloudSurfLast,    *thisSurfKeyFrame);
+        } else {
+            // Mode 0 (Average) or Mode 2 (Representative DS)
+            pcl::copyPointCloud(*laserCloudCornerLastDS,  *thisCornerKeyFrame);
+            pcl::copyPointCloud(*laserCloudSurfLastDS,    *thisSurfKeyFrame);
+        }
 
         // save key frame cloud
         cornerCloudKeyFrames.push_back(thisCornerKeyFrame);
@@ -1657,7 +1728,7 @@ public:
         tf2::Stamped<tf2::Transform> temp_odom_to_lidar(t_odom_to_lidar, time_point, odometryFrame);
         geometry_msgs::msg::TransformStamped trans_odom_to_lidar;
         tf2::convert(temp_odom_to_lidar, trans_odom_to_lidar);
-        trans_odom_to_lidar.child_frame_id = "lidar_link";
+        trans_odom_to_lidar.child_frame_id = "lidar_link";  // odom から直接接続されるやつ
         br->sendTransform(trans_odom_to_lidar);
 
         // Publish odometry for ROS (incremental)

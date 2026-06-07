@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.5)
-project(lio_sam)
+project(lio_sam_ouster)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
@@ -32,7 +32,7 @@ find_package(Eigen REQUIRED)
 find_package(OpenMP REQUIRED)
 
 include_directories(
-  include/lio_sam
+  include/lio_sam_ouster
 )
 
 rosidl_generate_interfaces(${PROJECT_NAME} "msg/CloudInfo.msg" "srv/SaveMap.srv" DEPENDENCIES std_msgs sensor_msgs)

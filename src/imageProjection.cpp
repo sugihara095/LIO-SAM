@@ -1,37 +1,50 @@
 #include "utility.hpp"
-#include "lio_sam/msg/cloud_info.hpp"
+#include "lio_sam_ouster/msg/cloud_info.hpp"
 
-struct VelodynePointXYZIRT
-{
-    PCL_ADD_POINT4D
-    PCL_ADD_INTENSITY;
-    uint16_t ring;
-    float time;
-    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-} EIGEN_ALIGN16;
-POINT_CLOUD_REGISTER_POINT_STRUCT (VelodynePointXYZIRT,
-    (float, x, x) (float, y, y) (float, z, z) (float, intensity, intensity)
-    (uint16_t, ring, ring) (float, time, time)
-)
+// struct VelodynePointXYZIRT
+// {
+//     PCL_ADD_POINT4D
+//     PCL_ADD_INTENSITY;
+//     uint16_t ring;
+//     float time;
+//     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+// } EIGEN_ALIGN16;
+// POINT_CLOUD_REGISTER_POINT_STRUCT (VelodynePointXYZIRT,
+//     (float, x, x) (float, y, y) (float, z, z) (float, intensity, intensity)
+//     (uint16_t, ring, ring) (float, time, time)
+// )
 
-struct OusterPointXYZIRT {
-    PCL_ADD_POINT4D;
-    float intensity;
-    uint32_t t;
-    uint16_t reflectivity;
-    uint8_t ring;
-    uint16_t noise;
-    uint32_t range;
-    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
-} EIGEN_ALIGN16;
-POINT_CLOUD_REGISTER_POINT_STRUCT(OusterPointXYZIRT,
-    (float, x, x) (float, y, y) (float, z, z) (float, intensity, intensity)
-    (uint32_t, t, t) (uint16_t, reflectivity, reflectivity)
-    (uint8_t, ring, ring) (uint16_t, noise, noise) (uint32_t, range, range)
-)
+// struct OusterPointXYZIRT {
+//     PCL_ADD_POINT4D;
+//     float intensity;
+//     uint32_t t;
+//     uint16_t reflectivity;
+//     uint16_t ring;
+//     uint16_t ambient;
+//     // uint16_t noise;
+//     uint32_t range;
 
-// Use the Velodyne point format as a common representation
-using PointXYZIRT = VelodynePointXYZIRT;
+//     float time;      // ← LIOSAM用（追加）
+//     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+// } EIGEN_ALIGN16;
+// POINT_CLOUD_REGISTER_POINT_STRUCT(
+//     OusterPointXYZIRT,
+//     (float, x, x)
+//     (float, y, y)
+//     (float, z, z)
+//     (float, intensity, intensity)
+//     (uint32_t, t, t)
+//     (uint16_t, reflectivity, reflectivity)
+//     (uint16_t, ring, ring)
+//     (uint16_t, ambient, ambient)
+    
+//     (float, time, time)
+// )
+// //  (uint16_t, noise, noise) を消した
+
+
+// // Use the Velodyne point format as a common representation
+// using PointXYZIRT = OusterPointXYZIRT;
 
 const int queueLength = 2000;
 
@@ -47,7 +60,7 @@ private:
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubLaserCloud;
 
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubExtractedCloud;
-    rclcpp::Publisher<lio_sam::msg::CloudInfo>::SharedPtr pubLaserCloudInfo;
+    rclcpp::Publisher<lio_sam_ouster::msg::CloudInfo>::SharedPtr pubLaserCloudInfo;
 
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr subImu;
     rclcpp::CallbackGroup::SharedPtr callbackGroupImu;
@@ -69,7 +82,8 @@ private:
     bool firstPointFlag;
     Eigen::Affine3f transStartInverse;
 
-    pcl::PointCloud<PointXYZIRT>::Ptr laserCloudIn;
+    // pcl::PointCloud<PointXYZIRT>::Ptr laserCloudIn;
+    pcl::PointCloud<OusterPointXYZIRT>::Ptr laserCloudIn;
     pcl::PointCloud<OusterPointXYZIRT>::Ptr tmpOusterCloudIn;
     pcl::PointCloud<PointType>::Ptr   fullCloud;
     pcl::PointCloud<PointType>::Ptr   extractedCloud;
@@ -83,7 +97,7 @@ private:
     float odomIncreY;
     float odomIncreZ;
 
-    lio_sam::msg::CloudInfo cloudInfo;
+    lio_sam_ouster::msg::CloudInfo cloudInfo;
     double timeScanCur;
     double timeScanEnd;
     std_msgs::msg::Header cloudHeader;
@@ -93,7 +107,7 @@ private:
 
 public:
     ImageProjection(const rclcpp::NodeOptions & options) :
-            ParamServer("lio_sam_imageProjection", options), deskewFlag(0)
+            ParamServer("lio_sam_ouster_imageProjection", options), deskewFlag(0)
     {
         callbackGroupLidar = create_callback_group(
             rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -109,6 +123,7 @@ public:
         auto odomOpt = rclcpp::SubscriptionOptions();
         odomOpt.callback_group = callbackGroupOdom;
 
+        // 生のLiDAR点群（points_raw）とIMUデータ（imu_raw）を受信
         subImu = create_subscription<sensor_msgs::msg::Imu>(
             imuTopic, qos_imu,
             std::bind(&ImageProjection::imuHandler, this, std::placeholders::_1),
@@ -122,10 +137,11 @@ public:
             std::bind(&ImageProjection::cloudHandler, this, std::placeholders::_1),
             lidarOpt);
 
+        // 歪み補正した点群を送信
         pubExtractedCloud = create_publisher<sensor_msgs::msg::PointCloud2>(
-            "lio_sam/deskew/cloud_deskewed", 1);
-        pubLaserCloudInfo = create_publisher<lio_sam::msg::CloudInfo>(
-            "lio_sam/deskew/cloud_info", qos);
+            "lio_sam_ouster/deskew/cloud_deskewed", 1);
+        pubLaserCloudInfo = create_publisher<lio_sam_ouster::msg::CloudInfo>(
+            "lio_sam_ouster/deskew/cloud_info", qos);
 
         allocateMemory();
         resetParameters();
@@ -135,7 +151,7 @@ public:
 
     void allocateMemory()
     {
-        laserCloudIn.reset(new pcl::PointCloud<PointXYZIRT>());
+        laserCloudIn.reset(new pcl::PointCloud<OusterPointXYZIRT>());
         tmpOusterCloudIn.reset(new pcl::PointCloud<OusterPointXYZIRT>());
         fullCloud.reset(new pcl::PointCloud<PointType>());
         extractedCloud.reset(new pcl::PointCloud<PointType>());
@@ -252,7 +268,22 @@ public:
                 dst.intensity = src.intensity;
                 dst.ring = src.ring;
                 dst.time = src.t * 1e-9f;
+
+                dst.reflectivity = src.reflectivity;
+                dst.ambient = src.ambient;
+                dst.range = src.range;
+                dst.t = src.t; // Also copy t explicitly
+
+                // debug
+                if (i == 0) {
+                    // //  RCLCPP_INFO(get_logger(), "Debug: Handler Loop 0 - src_refl: %d -> dst_refl: %d",
+                    //     (int)src.reflectivity, (int)dst.reflectivity);
+                }
             }
+            // debug
+            // if (laserCloudIn->size() > 0) {
+            //     //  RCLCPP_INFO(get_logger(), "Debug: Before Project - laserCloudIn[0] refl: %d", (int)laserCloudIn->points[0].reflectivity);
+            // }
         }
         else
         {
@@ -551,6 +582,28 @@ public:
         newPoint.y = transBt(1,0) * point->x + transBt(1,1) * point->y + transBt(1,2) * point->z + transBt(1,3);
         newPoint.z = transBt(2,0) * point->x + transBt(2,1) * point->y + transBt(2,2) * point->z + transBt(2,3);
         newPoint.intensity = point->intensity;
+        newPoint.reflectivity = point->reflectivity;
+        newPoint.ring = point->ring;
+        newPoint.ambient = point->ambient;
+        newPoint.range = point->range;
+        newPoint.t = point->t;
+        newPoint.time = point->time;
+
+        // newPoint.x, y, z are already transformed to scan-start frame by transBt.
+        // We should also save the LiDAR's relative pose (local to scan-start frame).
+        // transBt is the transformation from current to start.
+        // The translation of transBt is the position of current origin in start frame.
+        
+        newPoint.lidar_x = transBt.translation().x();
+        newPoint.lidar_y = transBt.translation().y();
+        newPoint.lidar_z = transBt.translation().z();
+
+        // Extract rotation (quaternion) relative to scan start
+        Eigen::Quaternionf q(transBt.rotation());
+        newPoint.qx_refl_corrected = q.x();
+        newPoint.qy_int_corrected = q.y();
+        newPoint.qz_dist_to_lidar = q.z();
+        newPoint.qw_incident_angle = q.w();
 
         return newPoint;
     }
@@ -566,6 +619,12 @@ public:
             thisPoint.y = laserCloudIn->points[i].y;
             thisPoint.z = laserCloudIn->points[i].z;
             thisPoint.intensity = laserCloudIn->points[i].intensity;
+            thisPoint.reflectivity = laserCloudIn->points[i].reflectivity;
+            thisPoint.ambient = laserCloudIn->points[i].ambient;
+            thisPoint.ring = laserCloudIn->points[i].ring;
+            thisPoint.range = laserCloudIn->points[i].range;
+            thisPoint.t = laserCloudIn->points[i].t;
+            thisPoint.time = laserCloudIn->points[i].time;
 
             float range = pointDistance(thisPoint);
             if (range < lidarMinRange || range > lidarMaxRange)
@@ -615,6 +674,12 @@ public:
 
             int index = columnIdn + rowIdn * Horizon_SCAN;
             fullCloud->points[index] = thisPoint;
+
+            // // debug
+            // if (i == 0) {
+            //      RCLCPP_INFO(get_logger(), "Debug: Point 0 - lidar_x: %f, lidar_y: %f, qw_incident_angle: %f, odom: %d, refl: %d, amb: %d",
+            //         thisPoint.lidar_x, thisPoint.lidar_y, thisPoint.qw_incident_angle, 
+            //         cloudInfo.odom_available, (int)thisPoint.reflectivity, (int)thisPoint.ambient);
         }
     }
 

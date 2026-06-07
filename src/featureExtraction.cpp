@@ -1,5 +1,5 @@
 #include "utility.hpp"
-#include "lio_sam/msg/cloud_info.hpp"
+#include "lio_sam_ouster/msg/cloud_info.hpp"
 
 struct smoothness_t{ 
     float value;
@@ -17,9 +17,9 @@ class FeatureExtraction : public ParamServer
 
 public:
 
-    rclcpp::Subscription<lio_sam::msg::CloudInfo>::SharedPtr subLaserCloudInfo;
+    rclcpp::Subscription<lio_sam_ouster::msg::CloudInfo>::SharedPtr subLaserCloudInfo;
 
-    rclcpp::Publisher<lio_sam::msg::CloudInfo>::SharedPtr pubLaserCloudInfo;
+    rclcpp::Publisher<lio_sam_ouster::msg::CloudInfo>::SharedPtr pubLaserCloudInfo;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubCornerPoints;
     rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pubSurfacePoints;
 
@@ -29,7 +29,7 @@ public:
 
     pcl::VoxelGrid<PointType> downSizeFilter;
 
-    lio_sam::msg::CloudInfo cloudInfo;
+    lio_sam_ouster::msg::CloudInfo cloudInfo;
     std_msgs::msg::Header cloudHeader;
 
     std::vector<smoothness_t> cloudSmoothness;
@@ -38,18 +38,19 @@ public:
     int *cloudLabel;
 
     FeatureExtraction(const rclcpp::NodeOptions & options) :
-        ParamServer("lio_sam_featureExtraction", options)
+        ParamServer("lio_sam_ouster_featureExtraction", options)
     {
-        subLaserCloudInfo = create_subscription<lio_sam::msg::CloudInfo>(
-            "lio_sam/deskew/cloud_info", qos,
+        // ImageProjection から送られた「歪み補正済み点群」を受信
+        subLaserCloudInfo = create_subscription<lio_sam_ouster::msg::CloudInfo>(
+            "lio_sam_ouster/deskew/cloud_info", qos,
             std::bind(&FeatureExtraction::laserCloudInfoHandler, this, std::placeholders::_1));
 
-        pubLaserCloudInfo = create_publisher<lio_sam::msg::CloudInfo>(
-            "lio_sam/feature/cloud_info", qos);
+        pubLaserCloudInfo = create_publisher<lio_sam_ouster::msg::CloudInfo>(
+            "lio_sam_ouster/feature/cloud_info", qos);
         pubCornerPoints = create_publisher<sensor_msgs::msg::PointCloud2>(
-            "lio_sam/feature/cloud_corner", 1);
+            "lio_sam_ouster/feature/cloud_corner", 1);
         pubSurfacePoints = create_publisher<sensor_msgs::msg::PointCloud2>(
-            "lio_sam/feature/cloud_surface", 1);
+            "lio_sam_ouster/feature/cloud_surface", 1);
 
         initializationValue();
     }
@@ -69,11 +70,17 @@ public:
         cloudLabel = new int[N_SCAN*Horizon_SCAN];
     }
 
-    void laserCloudInfoHandler(const lio_sam::msg::CloudInfo::SharedPtr msgIn)
+    void laserCloudInfoHandler(const lio_sam_ouster::msg::CloudInfo::SharedPtr msgIn)
     {
         cloudInfo = *msgIn; // new cloud info
         cloudHeader = msgIn->header; // new cloud header
         pcl::fromROSMsg(msgIn->cloud_deskewed, *extractedCloud); // new cloud for extraction
+
+        // debug
+        if (!extractedCloud->points.empty()) {
+            auto p = extractedCloud->points[0];
+            //  RCLCPP_INFO(get_logger(), "Debug: FE Recv Point 0 - lidar_x: %f, lidar_y: %f", p.lidar_x, p.lidar_y);
+        }
 
         calculateSmoothness();
 
@@ -84,6 +91,7 @@ public:
         publishFeatureCloud();
     }
 
+    // 各点の周囲の距離の変化から「どれだけ角ばっているか」を計算
     void calculateSmoothness()
     {
         int cloudSize = extractedCloud->points.size();
@@ -106,6 +114,7 @@ public:
         }
     }
 
+    // 奥の物体に隠れた点や並行ビームの誤差点を除外,フラグを立ててマーク
     void markOccludedPoints()
     {
         int cloudSize = extractedCloud->points.size();
@@ -143,6 +152,7 @@ public:
         }
     }
 
+    // スキャンごとにコーナー点, 平面点に分割
     void extractFeatures()
     {
         cornerCloud->clear();
@@ -228,13 +238,24 @@ public:
                 {
                     if (cloudLabel[k] <= 0){
                         surfaceCloudScan->push_back(extractedCloud->points[k]);
+                         if (surfaceCloudScan->points.size() == 1) {
+                            auto p = surfaceCloudScan->points[0];
+                            // RCLCPP_INFO(get_logger(), "Debug: FE Surface Push - lidar_x: %f", p.lidar_x);
+                        }
                     }
                 }
             }
 
             surfaceCloudScanDS->clear();
-            downSizeFilter.setInputCloud(surfaceCloudScan);
-            downSizeFilter.filter(*surfaceCloudScanDS);
+            // downSizeFilter.setInputCloud(surfaceCloudScan);
+            // downSizeFilter.filter(*surfaceCloudScanDS);
+            *surfaceCloudScanDS = *surfaceCloudScan;
+
+            // debug
+            if (!surfaceCloudScanDS->points.empty()) {
+                auto p = surfaceCloudScanDS->points[0];
+                RCLCPP_INFO(get_logger(), "Debug: FE Post-DS (Bypassed) Point 0 - lidar_x: %f", p.lidar_x);
+            }
 
             *surfaceCloud += *surfaceCloudScanDS;
         }
@@ -248,6 +269,7 @@ public:
         cloudInfo.point_range.clear();
     }
 
+    // コーナー点と平面点をROSトピックとして公開, これらを使ってSLAMの マップ最適化
     void publishFeatureCloud()
     {
         // free cloud info memory

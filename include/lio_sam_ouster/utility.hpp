@@ -2,6 +2,7 @@
 #ifndef _UTILITY_LIDAR_ODOMETRY_H_
 #define _UTILITY_LIDAR_ODOMETRY_H_
 
+#include "ouster_point_type.hpp"
 #include <iostream>
 #include <rclcpp/rclcpp.hpp>
 
@@ -58,11 +59,14 @@
 #include <thread>
 #include <mutex>
 
-using namespace std;
 
-typedef pcl::PointXYZI PointType;
 
-enum class SensorType { VELODYNE, OUSTER, LIVOX };
+using namespace std;    // std::を書かなくて良くなる
+
+// using PointType = OusterPointXYZIRT;
+using PointType = OusterPointXYZIRTPose;    //  ここを変えるだけで型を変えることができる, 型自体はouster_point_type.hppで定義
+
+enum class SensorType { VELODYNE, OUSTER, LIVOX };  // 列挙型で定義
 
 class ParamServer : public rclcpp::Node
 {
@@ -124,6 +128,7 @@ public:
     float odometrySurfLeafSize;
     float mappingCornerLeafSize;
     float mappingSurfLeafSize ;
+    int mappingMode;
 
     float z_tollerance;
     float rotation_tollerance;
@@ -152,15 +157,16 @@ public:
     float globalMapVisualizationPoseDensity;
     float globalMapVisualizationLeafSize;
 
+    // コンストラクタ
     ParamServer(std::string node_name, const rclcpp::NodeOptions & options) : Node(node_name, options)
     {
         declare_parameter("pointCloudTopic", "points");
         get_parameter("pointCloudTopic", pointCloudTopic);
         declare_parameter("imuTopic", "imu/data");
         get_parameter("imuTopic", imuTopic);
-        declare_parameter("odomTopic", "lio_sam/odometry/imu");
+        declare_parameter("odomTopic", "lio_sam_ouster/odometry/imu");
         get_parameter("odomTopic", odomTopic);
-        declare_parameter("gpsTopic", "lio_sam/odometry/gps");
+        declare_parameter("gpsTopic", "lio_sam_ouster/odometry/gps");
         get_parameter("gpsTopic", gpsTopic);
 
         declare_parameter("lidarFrame", "laser_data_frame");
@@ -186,6 +192,7 @@ public:
         declare_parameter("savePCDDirectory", "/Downloads/LOAM/");
         get_parameter("savePCDDirectory", savePCDDirectory);
 
+        // センサータイプの設定
         std::string sensorStr;
         declare_parameter("sensor", "ouster");
         get_parameter("sensor", sensorStr);
@@ -266,6 +273,8 @@ public:
         get_parameter("mappingCornerLeafSize", mappingCornerLeafSize);
         declare_parameter("mappingSurfLeafSize", 0.4);
         get_parameter("mappingSurfLeafSize", mappingSurfLeafSize);
+        declare_parameter("mappingMode", 0);
+        get_parameter("mappingMode", mappingMode);
 
         declare_parameter("z_tollerance", 1000.0);
         get_parameter("z_tollerance", z_tollerance);
@@ -311,6 +320,7 @@ public:
         usleep(100);
     }
 
+    // センサー座標系のIMUデータ → ロボット座標系に変換
     sensor_msgs::msg::Imu imuConverter(const sensor_msgs::msg::Imu& imu_in)
     {
         sensor_msgs::msg::Imu imu_out = imu_in;
@@ -344,7 +354,7 @@ public:
     }
 };
 
-
+// こっから点群やIMUデータの便利な関数をまとめてある
 sensor_msgs::msg::PointCloud2 publishCloud(rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr thisPub, pcl::PointCloud<PointType>::Ptr thisCloud, rclcpp::Time thisStamp, std::string thisFrame)
 {
     sensor_msgs::msg::PointCloud2 tempCloud;
@@ -406,6 +416,7 @@ float pointDistance(PointType p1, PointType p2)
     return sqrt((p1.x-p2.x)*(p1.x-p2.x) + (p1.y-p2.y)*(p1.y-p2.y) + (p1.z-p2.z)*(p1.z-p2.z));
 }
 
+// qos 設定
 rmw_qos_profile_t qos_profile{
     RMW_QOS_POLICY_HISTORY_KEEP_LAST,
     1,

@@ -1,15 +1,16 @@
 /**:
   ros__parameters:
 
+    use_sim_time: true  # 追加
+
     # Topics
-    pointCloudTopic: "/points"                   # Point cloud data
-    imuTopic: "/imu/data"                        # IMU data
-    odomTopic: "odometry/imu"                    # IMU pre-preintegration odometry, same frequency as IMU
-    gpsTopic: "odometry/gpsz"                    # GPS odometry topic from navsat, see module_navsat.launch file
+    pointCloudTopic: "/ouster/ground_points_for_lio"           # Point cloud data　/ouster/ground_points_for_lio, /velodyne_points, /ouster/points, /ouster/filtered_points_base, /ouster/points_base, /output/ground_points, /ouster/ring_filtered_ground_points
+    imuTopic: "/imu/data"                       # IMU data
+    odomTopic: "odometry/imu"                   # IMU pre-preintegration odometry, same frequency as IMU.
+    # gpsTopic: "odometry/gpsz"                 # GPS odometry topic from navsat, see module_navsat.launch file. GPS使わないならコメントアウトでいい
 
     # Frames
-    lidarFrame: "lidar_link"
-    baselinkFrame: "base_link"
+    lidarFrame: "os_lidar"                      
     odometryFrame: "odom"
     mapFrame: "map"
 
@@ -25,8 +26,8 @@
 
     # Sensor Settings
     sensor: ouster                               # lidar sensor type, either 'velodyne', 'ouster' or 'livox'
-    N_SCAN: 64                                   # number of lidar channels (i.e., Velodyne/Ouster: 16, 32, 64, 128, Livox Horizon: 6)
-    Horizon_SCAN: 512                            # lidar horizontal resolution (Velodyne:1800, Ouster:512,1024,2048, Livox Horizon: 4000)
+    N_SCAN: 16                                   # number of lidar channels (i.e., Velodyne/Ouster: 16, 32, 64, 128, Livox Horizon: 6)
+    Horizon_SCAN: 1024                           # lidar horizontal resolution (Velodyne:1800, Ouster:512,1024,2048, Livox Horizon: 4000)
     downsampleRate: 1                            # default: 1. Downsample your data if too many
     # points. i.e., 16 = 64 / 4, 16 = 16 / 1
     lidarMinRange: 1.0                           # default: 1.0, minimum lidar range to be used
@@ -41,12 +42,12 @@
     imuGravity: 9.80511
     imuRPYWeight: 0.01
 
-    extrinsicTrans:  [ 0.0,  0.0,  0.0 ]
-    extrinsicRot:    [-1.0,  0.0,  0.0,
-                       0.0,  1.0,  0.0,
-                       0.0,  0.0, -1.0 ]
-    extrinsicRPY: [ 0.0,  1.0,  0.0,
-                   -1.0,  0.0,  0.0,
+    extrinsicTrans:  [ 0.0,  0.0, -0.1 ]
+    extrinsicRot:    [1.0,  0.0,  0.0,
+                      0.0,  1.0,  0.0,
+                      0.0,  0.0, 1.0 ]
+    extrinsicRPY: [ 1.0,  0.0,  0.0,
+                    0.0,  1.0,  0.0,
                     0.0,  0.0,  1.0 ]
 
     # LOAM feature threshold
@@ -59,24 +60,25 @@
     odometrySurfLeafSize: 0.4                     # default: 0.4 - outdoor, 0.2 - indoor
     mappingCornerLeafSize: 0.2                    # default: 0.2 - outdoor, 0.1 - indoor
     mappingSurfLeafSize: 0.4                      # default: 0.4 - outdoor, 0.2 - indoor
+    mappingMode: 0                                # 0: AVERAGE (default), 1: RAW (no DS), 2: REPRESENTATIVE (noミキシング)
 
     # robot motion constraint (in case you are using a 2D robot)
     z_tollerance: 1000.0                          # meters
     rotation_tollerance: 1000.0                   # radians
 
     # CPU Params
-    numberOfCores: 4                              # number of cores for mapping optimization
-    mappingProcessInterval: 0.15                  # seconds, regulate mapping frequency
+    numberOfCores: 7                              # number of cores for mapping optimization
+    mappingProcessInterval: 0.13                  # seconds, regulate mapping frequency
 
     # Surrounding map
     surroundingkeyframeAddingDistThreshold: 1.0   # meters, regulate keyframe adding threshold
     surroundingkeyframeAddingAngleThreshold: 0.2  # radians, regulate keyframe adding threshold
     surroundingKeyframeDensity: 2.0               # meters, downsample surrounding keyframe poses   
-    surroundingKeyframeSearchRadius: 50.0         # meters, within n meters scan-to-map optimization
+    surroundingKeyframeSearchRadius: 45.0         # meters, within n meters scan-to-map optimization
     # (when loop closure disabled)
 
     # Loop closure
-    loopClosureEnableFlag: true
+    loopClosureEnableFlag: True                  # set to "true" if you want to enable loop closure. Falseにする?
     loopClosureFrequency: 1.0                     # Hz, regulate loop closure constraint add frequency
     surroundingKeyframeSize: 50                   # submap size (when loop closure enabled)
     historyKeyframeSearchRadius: 15.0             # meters, key frame that is within n meters from
@@ -85,7 +87,7 @@
     # considered for loop closure
     historyKeyframeSearchNum: 25                  # number of hostory key frames will be fused into a
     # submap for loop closure
-    historyKeyframeFitnessScore: 0.3              # icp threshold, the smaller the better alignment
+    historyKeyframeFitnessScore: 0.2              # icp threshold, the smaller the better alignment
 
     # Visualization
     globalMapVisualizationSearchRadius: 1000.0    # meters, global map visualization radius

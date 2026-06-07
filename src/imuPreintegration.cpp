@@ -20,10 +20,11 @@ using gtsam::symbol_shorthand::X; // Pose3 (x,y,z,r,p,y)
 using gtsam::symbol_shorthand::V; // Vel   (xdot,ydot,zdot)
 using gtsam::symbol_shorthand::B; // Bias  (ax,ay,az,gx,gy,gz)
 
+// IMU odometry と LiDAR odometry を統合して正確な odometry を生成」する役割
 class TransformFusion : public ParamServer
 {
 public:
-    std::mutex mtx;
+    std::mutex mtx; // データの安全な更新用
 
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr subImuOdometry;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr subLaserOdometry;
@@ -46,7 +47,8 @@ public:
     double lidarOdomTime = -1;
     deque<nav_msgs::msg::Odometry> imuOdomQueue;
 
-    TransformFusion(const rclcpp::NodeOptions & options) : ParamServer("lio_sam_transformFusion", options)
+    // コンストラクタ
+    TransformFusion(const rclcpp::NodeOptions & options) : ParamServer("lio_sam_ouster_transformFusion", options)
     {
         tfBuffer = std::make_shared<tf2_ros::Buffer>(get_clock());
         tfListener = std::make_shared<tf2_ros::TransformListener>(*tfBuffer);
@@ -62,7 +64,7 @@ public:
         laserOdomOpt.callback_group = callbackGroupLaserOdometry;
 
         subLaserOdometry = create_subscription<nav_msgs::msg::Odometry>(
-            "lio_sam/mapping/odometry", qos,
+            "lio_sam_ouster/mapping/odometry", qos,
             std::bind(&TransformFusion::lidarOdometryHandler, this, std::placeholders::_1),
             laserOdomOpt);
         subImuOdometry = create_subscription<nav_msgs::msg::Odometry>(
@@ -71,11 +73,12 @@ public:
             imuOdomOpt);
 
         pubImuOdometry = create_publisher<nav_msgs::msg::Odometry>(odomTopic, qos_imu);
-        pubImuPath = create_publisher<nav_msgs::msg::Path>("lio_sam/imu/path", qos);
+        pubImuPath = create_publisher<nav_msgs::msg::Path>("lio_sam_ouster/imu/path", qos);
 
         tfBroadcaster = std::make_unique<tf2_ros::TransformBroadcaster>(this);
     }
 
+    // LiDAR odometryやIMU odometryの回転・平行移動を扱いやすくする
     Eigen::Isometry3d odom2affine(nav_msgs::msg::Odometry odom)
     {
         tf2::Transform t;
@@ -83,6 +86,7 @@ public:
         return tf2::transformToEigen(tf2::toMsg(t));
     }
 
+    // LiDAR odometryを受信したとき
     void lidarOdometryHandler(const nav_msgs::msg::Odometry::SharedPtr odomMsg)
     {
         std::lock_guard<std::mutex> lock(mtx);
@@ -92,6 +96,7 @@ public:
         lidarOdomTime = stamp2Sec(odomMsg->header.stamp);
     }
 
+    // IMU odometryをLiDAR odometryに同期して補正・融合する
     void imuOdometryHandler(const nav_msgs::msg::Odometry::SharedPtr odomMsg)
     {
         std::lock_guard<std::mutex> lock(mtx);
@@ -104,14 +109,17 @@ public:
         while (!imuOdomQueue.empty())
         {
             if (stamp2Sec(imuOdomQueue.front().header.stamp) <= lidarOdomTime)
-                imuOdomQueue.pop_front();
+                imuOdomQueue.pop_front();   // 古いやつは捨てる
             else
                 break;
         }
+        // IMUの前後とLiDARを踏まえたodometry補正
         Eigen::Isometry3d imuOdomAffineFront = odom2affine(imuOdomQueue.front());
         Eigen::Isometry3d imuOdomAffineBack = odom2affine(imuOdomQueue.back());
         Eigen::Isometry3d imuOdomAffineIncre = imuOdomAffineFront.inverse() * imuOdomAffineBack;
         Eigen::Isometry3d imuOdomAffineLast = lidarOdomAffine * imuOdomAffineIncre;
+
+        // tf2 と Odometry メッセージ作成
         auto t = tf2::eigenToTransform(imuOdomAffineLast);
         tf2::Stamped<tf2::Transform> tCur;
         tf2::convert(t, tCur);
@@ -124,7 +132,7 @@ public:
         laserOdometry.pose.pose.orientation = t.transform.rotation;
         pubImuOdometry->publish(laserOdometry);
 
-        // publish tf
+        // publish tf LiDARとbaselinkが違う場合
         if(lidarFrame != baselinkFrame)
         {
             try
@@ -169,12 +177,14 @@ public:
     }
 };
 
+// 「IMU単独で予測した odometry」を生成する役割 TransformFusionのための前処理
 class IMUPreintegration : public ParamServer
 {
 public:
 
     std::mutex mtx;
 
+    // ros関連宣言
     rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr subImu;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr subOdometry;
     rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pubImuOdometry;
@@ -184,6 +194,7 @@ public:
 
     bool systemInitialized = false;
 
+    // GTSAM関連宣言 GSTAM:センサー観測を最適化してロボットや地図を推定するライブラリ
     gtsam::noiseModel::Diagonal::shared_ptr priorPoseNoise;
     gtsam::noiseModel::Diagonal::shared_ptr priorVelNoise;
     gtsam::noiseModel::Diagonal::shared_ptr priorBiasNoise;
@@ -221,9 +232,11 @@ public:
     gtsam::Pose3 imu2Lidar = gtsam::Pose3(gtsam::Rot3(1, 0, 0, 0), gtsam::Point3(-extTrans.x(), -extTrans.y(), -extTrans.z()));
     gtsam::Pose3 lidar2Imu = gtsam::Pose3(gtsam::Rot3(1, 0, 0, 0), gtsam::Point3(extTrans.x(), extTrans.y(), extTrans.z()));
 
+    // コンストラクタ
     IMUPreintegration(const rclcpp::NodeOptions & options) :
             ParamServer("lio_sam_imu_preintegration", options)
     {
+        // コールバックグループ作成
         callbackGroupImu = create_callback_group(
             rclcpp::CallbackGroupType::MutuallyExclusive);
         callbackGroupOdom = create_callback_group(
@@ -239,17 +252,18 @@ public:
             std::bind(&IMUPreintegration::imuHandler, this, std::placeholders::_1),
             imuOpt);
         subOdometry = create_subscription<nav_msgs::msg::Odometry>(
-            "lio_sam/mapping/odometry_incremental", qos,
+            "lio_sam_ouster/mapping/odometry_incremental", qos,
             std::bind(&IMUPreintegration::odometryHandler, this, std::placeholders::_1),
             odomOpt);
 
         pubImuOdometry = create_publisher<nav_msgs::msg::Odometry>(odomTopic+"_incremental", qos_imu);
 
         boost::shared_ptr<gtsam::PreintegrationParams> p = gtsam::PreintegrationParams::MakeSharedU(imuGravity);
-        p->accelerometerCovariance  = gtsam::Matrix33::Identity(3,3) * pow(imuAccNoise, 2); // acc white noise in continuous
-        p->gyroscopeCovariance      = gtsam::Matrix33::Identity(3,3) * pow(imuGyrNoise, 2); // gyro white noise in continuous
-        p->integrationCovariance    = gtsam::Matrix33::Identity(3,3) * pow(1e-4, 2); // error committed in integrating position from velocities
-        gtsam::imuBias::ConstantBias prior_imu_bias((gtsam::Vector(6) << 0, 0, 0, 0, 0, 0).finished());; // assume zero initial bias
+        // ホワイトノイズ:予測できないランダム揺らぎ
+        p->accelerometerCovariance  = gtsam::Matrix33::Identity(3,3) * pow(imuAccNoise, 2); // acc white noise in continuous 加速度計の連続時間ホワイトノイズ
+        p->gyroscopeCovariance      = gtsam::Matrix33::Identity(3,3) * pow(imuGyrNoise, 2); // gyro white noise in continuous ジャイロの連続時間ホワイトノイズ
+        p->integrationCovariance    = gtsam::Matrix33::Identity(3,3) * pow(1e-4, 2); // error committed in integrating position from velocities 速度から位置を積分する際に生じる誤差
+        gtsam::imuBias::ConstantBias prior_imu_bias((gtsam::Vector(6) << 0, 0, 0, 0, 0, 0).finished());; // assume zero initial bias 初期バイアスはゼロと仮定する
 
         priorPoseNoise  = gtsam::noiseModel::Diagonal::Sigmas((gtsam::Vector(6) << 1e-2, 1e-2, 1e-2, 1e-2, 1e-2, 1e-2).finished()); // rad,rad,rad,m, m, m
         priorVelNoise   = gtsam::noiseModel::Isotropic::Sigma(3, 1e4); // m/s
@@ -258,8 +272,8 @@ public:
         correctionNoise2 = gtsam::noiseModel::Diagonal::Sigmas((gtsam::Vector(6) << 1, 1, 1, 1, 1, 1).finished()); // rad,rad,rad,m, m, m
         noiseModelBetweenBias = (gtsam::Vector(6) << imuAccBiasN, imuAccBiasN, imuAccBiasN, imuGyrBiasN, imuGyrBiasN, imuGyrBiasN).finished();
         
-        imuIntegratorImu_ = new gtsam::PreintegratedImuMeasurements(p, prior_imu_bias); // setting up the IMU integration for IMU message thread
-        imuIntegratorOpt_ = new gtsam::PreintegratedImuMeasurements(p, prior_imu_bias); // setting up the IMU integration for optimization        
+        imuIntegratorImu_ = new gtsam::PreintegratedImuMeasurements(p, prior_imu_bias); // setting up the IMU integration for IMU message thread IMU メッセージ用スレッドでの IMU 積分処理の設定
+        imuIntegratorOpt_ = new gtsam::PreintegratedImuMeasurements(p, prior_imu_bias); // setting up the IMU integration for optimization 最適化用の IMU 積分処理の設定 
     }
 
     void resetOptimization()
@@ -289,7 +303,7 @@ public:
 
         double currentCorrectionTime = stamp2Sec(odomMsg->header.stamp);
 
-        // make sure we have imu data to integrate
+        // make sure we have imu data to integrate 積分するための IMU データが揃っていることを確認する
         if (imuQueOpt.empty())
             return;
 
@@ -309,7 +323,7 @@ public:
         {
             resetOptimization();
 
-            // pop old IMU message
+            // pop old IMU message 古いやつは捨てる
             while (!imuQueOpt.empty())
             {
                 if (stamp2Sec(imuQueOpt.front().header.stamp) < currentCorrectionTime - delta_t)
@@ -518,7 +532,7 @@ public:
         odometry.header.frame_id = odometryFrame;
         odometry.child_frame_id = "odom_imu";
 
-        // transform imu pose to ldiar
+        // transform imu pose to lidar
         gtsam::Pose3 imuPose = gtsam::Pose3(currentState.quaternion(), currentState.position());
         gtsam::Pose3 lidarPose = imuPose.compose(imu2Lidar);
 
